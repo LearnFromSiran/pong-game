@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>Cute Runner</title>
+  <meta name="theme-color" content="#ffefe3" />
+  <style>
+    :root { --bg:#fff7f2; --ink:#3b2f2f; --accent:#ff9eb3; --accent2:#93e5ab; --lemon:#ffd166; }
+    html, body { margin:0; background:var(--bg); color:var(--ink); font-family: ui-rounded, system-ui, -apple-system, "Segoe UI"; height:100%; }
+    #app { display:flex; align-items:center; justify-content:center; height:100dvh; padding:14px; }
+    .wrap { position:relative; width:100%; max-width:720px; aspect-ratio:16/9; border-radius:18px; overflow:hidden; box-shadow:0 20px 60px rgba(0,0,0,.08); background:var(--bg); }
+    canvas { width:100%; height:100%; display:block; }
+    .ui { position:absolute; inset:0; pointer-events:none; display:flex; flex-direction:column; justify-content:space-between; padding:10px; }
+    .topbar { display:flex; gap:8px; justify-content:space-between; }
+    .chip { pointer-events:auto; background:rgba(255,255,255,.75); color:var(--ink); border:none; border-radius:12px; padding:8px 12px; font-weight:600; box-shadow:0 6px 16px rgba(0,0,0,.06); }
+    .btn { pointer-events:auto; background:var(--accent); color:white; border:none; border-radius:12px; padding:8px 12px; font-weight:700; box-shadow:0 6px 16px rgba(0,0,0,.12); }
+    .center { pointer-events:none; display:flex; justify-content:center; align-items:center; }
+    .toast { pointer-events:none; position:absolute; left:50%; bottom:12px; transform:translateX(-50%); background:rgba(0,0,0,.08); color:var(--ink); padding:6px 10px; border-radius:10px; font-size:13px; }
+    .title { position:absolute; inset:0; display:grid; place-items:center; pointer-events:none; }
+    .title .box { pointer-events:auto; background:white; border-radius:16px; padding:16px 18px; text-align:center; box-shadow:0 18px 40px rgba(0,0,0,.12); }
+    .title h1 { margin:0 0 6px; font-size:20px; }
+    .row { display:flex; gap:8px; justify-content:center; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div class="wrap">
+      <canvas id="game" width="960" height="540" aria-label="Cute Endless Runner"></canvas>
+      <div class="ui">
+        <div class="topbar">
+          <div class="chip" id="score">Score: 0</div>
+          <div class="row">
+            <button class="chip" id="mute">🔊</button>
+            <button class="chip" id="pause">⏸︎</button>
+          </div>
+        </div>
+        <div class="center">
+          <div class="toast" id="hint">Tap or press Space to jump</div>
+        </div>
+      </div>
+      <div class="title" id="title">
+        <div class="box">
+          <h1>🍓 Cute Runner</h1>
+          <p id="subtitle">Tap or Space to start. Avoid obstacles, chase near-misses!</p>
+          <div class="row">
+            <button class="btn" id="start">Start</button>
+            <button class="chip" id="lang">日本語</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script>
+    // Localization
+    const locales = {
+      en: { score:"Score", pause:"Pause", resume:"Resume", start:"Start", hint:"Tap or press Space to jump", title:"🍓 Cute Runner", subtitle:"Tap or Space to start. Avoid obstacles, chase near-misses!", muteOn:"🔇", muteOff:"🔊" },
+      ja: { score:"スコア", pause:"一時停止", resume:"再開", start:"スタート", hint:"タップまたはスペースでジャンプ", title:"🍓 キュートランナー", subtitle:"タップまたはスペースで開始。障害物をよけて、ニアミスで加点！", muteOn:"🔇", muteOff:"🔊" }
+    };
+    const initialLang = (navigator.language||"en").startsWith("ja") ? "ja" : "en";
+    let lang = initialLang;
+    function t(key){ return locales[lang][key] || key; }
+
+    // UI elements
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+    const scoreEl = document.getElementById("score");
+    const pauseBtn = document.getElementById("pause");
+    const muteBtn = document.getElementById("mute");
+    const title = document.getElementById("title");
+    const startBtn = document.getElementById("start");
+    const langBtn = document.getElementById("lang");
+    const hint = document.getElementById("hint");
+
+    function applyLang() {
+      document.title = t("title");
+      scoreEl.textContent = `${t("score")}: 0`;
+      startBtn.textContent = t("start");
+      document.getElementById("subtitle").textContent = t("subtitle");
+      hint.textContent = t("hint");
+      langBtn.textContent = lang === "ja" ? "English" : "日本語";
+    }
+    applyLang();
+
+    langBtn.addEventListener("click", ()=>{ lang = lang === "ja" ? "en" : "ja"; applyLang(); });
+
+    // Resize canvas to container while keeping resolution
+    function fitCanvas() {
+      const rect = canvas.getBoundingClientRect();
+      // already handled by CSS; internal buffer stays the same
+    }
+    window.addEventListener("resize", fitCanvas);
+
+    // Audio via WebAudio (no external files)
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const audio = AudioCtx ? new AudioCtx() : null;
+    let audioMuted = false;
+    function beep(freq, dur=0.08, type="sine", vol=0.07){
+      if (!audio || audioMuted) return;
+      const osc = audio.createOscillator();
+      const gain = audio.createGain();
+      osc.type = type; osc.frequency.value = freq;
+      gain.gain.value = vol;
+      osc.connect(gain).connect(audio.destination);
+      const now = audio.currentTime;
+      osc.start(now);
+      osc.stop(now + dur);
+    }
+    function jumpSound(){ beep(620, 0.09, "triangle", 0.06); }
+    function hitSound(){ beep(180, 0.2, "square", 0.08); beep(120, 0.1, "sawtooth", 0.05); }
+
+    // Game state
+    const W = canvas.width, H = canvas.height;
+    const floorY = H - 90;
+
+    const state = { playing:false, paused:false, t:0, speed:3.8, score:0, bonus:0 };
+    const player = { x:140, y:floorY-54, w:50, h:54, vy:0, onGround:true, coyote:0, jumpHeld:false, blink:0 };
+    const obstacles = [];
+    const particles = [];
+
+    function rand(a,b){ return Math.random()*(b-a)+a; }
+
+    function emit(x,y,n,color){
+      for(let i=0;i<n;i++) particles.push({
+        x, y, vx: rand(-2,2), vy: rand(-2.6,-0.6), life: rand(18,36), color
+      });
+    }
+
+    function spawnObstacle(){
+      const type = Math.random()<0.76 ? "block":"spike";
+      const w = type==="block" ? rand(40,80) : 34;
+      const h = type==="block" ? rand(30,70) : 36;
+      const y = floorY - h;
+      const x = W + rand(0,240);
+      obstacles.push({x,y,w,h,type});
+    }
+    let spawnTimer = 0;
+    function maybeSpawn(){
+      spawnTimer -= state.speed;
+      if (spawnTimer<=0){
+        spawnObstacle();
+        const base = 90, faster = Math.max(24, 90 - state.speed*6);
+        spawnTimer = rand(base, base+faster);
+      }
+    }
+
+    function inputDown(){
+      if (!state.playing) return;
+      player.jumpHeld = true;
+      const canJump = player.onGround || player.coyote>0;
+      if (canJump){
+        player.vy = -12.0;
+        player.onGround = false;
+        player.coyote = 0;
+        emit(player.x+player.w/2, player.y+player.h, 10, "#ff9eb3");
+        jumpSound();
+      }
+    }
+    function inputUp(){ player.jumpHeld = false; }
+
+    // Controls
+    window.addEventListener("keydown", e=>{
+      if (e.code==="Space"||e.code==="ArrowUp") inputDown();
+      if (e.code==="KeyP") togglePause();
+      if (e.code==="KeyM") toggleMute();
+    });
+    window.addEventListener("keyup", e=>{
+      if (e.code==="Space"||e.code==="ArrowUp") inputUp();
+    });
+    window.addEventListener("pointerdown", ()=>{
+      if (!state.playing){
+        startGame();
+      } else {
+        inputDown();
+      }
+      if (audio) audio.resume?.();
+    });
+    window.addEventListener("pointerup", inputUp);
+
+    // UI buttons
+    pauseBtn.addEventListener("click", ()=>togglePause());
+    muteBtn.addEventListener("click", ()=>toggleMute());
+    startBtn.addEventListener("click", ()=>startGame());
+
+    function togglePause(){
+      state.paused = !state.paused;
+      pauseBtn.textContent = state.paused ? t("resume") : t("pause");
+    }
+    function toggleMute(){
+      audioMuted = !audioMuted;
+      muteBtn.textContent = audioMuted ? t("muteOn") : t("muteOff");
+    }
+
+    function startGame(){
+      title.style.display = "none";
+      state.playing = true; state.paused = false; state.t=0; state.speed=3.8; state.score=0; state.bonus=0;
+      obstacles.length=0; particles.length=0; spawnTimer=0;
+      Object.assign(player, { x:140, y:floorY-54, w:50, h:54, vy:0, onGround:true, coyote:0, jumpHeld:false, blink:rand(60,180) });
+      scoreEl.textContent = `${t("score")}: 0`;
+      hint.style.opacity = "0.0";
+      setTimeout(()=>hint.style.display="none", 400);
+    }
+
+    function fail(){
+      state.playing = false;
+      hitSound();
+      for(let i=0;i<24;i++) emit(player.x+player.w/2, player.y+player.h/2, 1, "#ffd166");
+      // Show restart
+      title.style.display = "grid";
+      startBtn.textContent = t("start");
+      pauseBtn.textContent = t("pause");
+      hint.style.display = "block"; hint.style.opacity = "1";
+      applyLang();
+    }
+
+    function update(){
+      if (!state.playing || state.paused) return;
+      state.t++;
+
+      // Difficulty
+      state.speed += 0.0008;
+
+      // Player physics
+      player.vy += 0.55;
+      player.y += player.vy;
+      if (player.y + player.h >= floorY){
+        player.y = floorY - player.h;
+        player.vy = 0;
+        player.onGround = true;
+      } else {
+        player.onGround = false;
+      }
+      player.coyote = Math.max(0, player.onGround ? 3 : player.coyote - 1);
+      if (!player.jumpHeld && player.vy < -3) player.vy *= 0.8;
+
+      // Blink
+      player.blink--;
+      if (player.blink<=0){ player.blink = rand(120,240); emit(player.x+player.w-12, player.y+18, 2, "#3b2f2f"); }
+
+      // Obstacles
+      maybeSpawn();
+      for (const o of obstacles){ o.x -= state.speed; }
+      while (obstacles.length && obstacles[0].x + obstacles[0].w < -20) obstacles.shift();
+
+      // Collision and near-miss
+      let hit = false, near = false;
+      for (const o of obstacles){
+        const overlap = !(player.x + player.w < o.x || player.x > o.x + o.w || player.y + player.h < o.y || player.y > o.y + o.h);
+        if (overlap) hit = true;
+        const edge = Math.abs((player.x + player.w) - o.x);
+        if (edge < 8 && player.y + player.h <= o.y + 6) near = true;
+      }
+      if (near){ state.bonus += 0.5; emit(player.x+player.w, player.y+player.h-6, 6, "#93e5ab"); }
+      if (hit){ fail(); }
+
+      // Score
+      state.score += state.speed * 0.09 + state.bonus * 0.5;
+      state.bonus *= 0.95;
+      scoreEl.textContent = `${t("score")}: ${Math.floor(state.score)}`;
+
+      // Particles
+      for (const p of particles){
+        p.life--; p.x += p.vx; p.y += p.vy; p.vy += 0.12;
+      }
+      for (let i=particles.length-1;i>=0;i--) if (particles[i].life<=0) particles.splice(i,1);
+    }
+
+    function drawBackground(){
+      ctx.fillStyle = "#fff7f2"; ctx.fillRect(0,0,W,H);
+      // Pastel hills
+      ctx.fillStyle = "#ffe0e8"; drawCircle(W*0.18, H, 220);
+      ctx.fillStyle = "#dcf9e7"; drawCircle(W*0.74, H, 320);
+      // Clouds
+      drawCloud((state.t*0.4)%W, 120, 40);
+      drawCloud((state.t*0.3+240)%W, 70, 28);
+      // Floor
+      ctx.fillStyle = "#f8d6dd"; ctx.fillRect(0, floorY, W, H-floorY);
+      // Dotted ground
+      ctx.fillStyle = "rgba(0,0,0,.06)";
+      for(let i=0;i<60;i++){
+        const x = (i*40 - (state.t*state.speed*0.6)%40);
+        ctx.fillRect(x, floorY+20 + (i%2)*6, 16, 3);
+      }
+    }
+    function drawCloud(x,y,s){
+      ctx.fillStyle = "rgba(255,255,255,.8)";
+      ctx.beginPath();
+      ctx.arc(x, y, s, 0, Math.PI*2);
+      ctx.arc(x+s*0.7, y+2, s*0.6, 0, Math.PI*2);
+      ctx.arc(x-s*0.6, y+4, s*0.5, 0, Math.PI*2);
+      ctx.fill();
+    }
+    function drawCircle(x,y,r){
+      ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fill();
+    }
+
+    function drawPlayer(){
+      // Blob body
+      roundRect(player.x, player.y, player.w, player.h, 18, "#ff9eb3");
+      // Blush
+      circle(player.x+14, player.y+32, 5, "rgba(255,120,160,.35)");
+      // Eye
+      circle(player.x+player.w-16, player.y+18, 4, "#3b2f2f");
+      // Shadow
+      circle(player.x+player.w/2, floorY+6, Math.max(12, 16 - (player.y-(floorY-player.h))*0.05), "rgba(0,0,0,.08)");
+    }
+    function roundRect(x,y,w,h,r,fill){
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      ctx.moveTo(x+r,y);
+      ctx.arcTo(x+w,y,x+w,y+h,r);
+      ctx.arcTo(x+w,y+h,x,y+h,r);
+      ctx.arcTo(x,y+h,x,y,r);
+      ctx.arcTo(x,y,x+w,y,r);
+      ctx.closePath();
+      ctx.fill();
+    }
+    function circle(x,y,r,fill){
+      ctx.fillStyle = fill; ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fill();
+    }
+
+    function drawObstacles(){
+      for (const o of obstacles){
+        if (o.type==="block"){
+          roundRect(o.x, o.y, o.w, o.h, 10, "#93e5ab");
+        } else {
+          ctx.fillStyle = "#ffd166";
+          ctx.beginPath();
+          ctx.moveTo(o.x, o.y+o.h);
+          ctx.lineTo(o.x+o.w/2, o.y);
+          ctx.lineTo(o.x+o.w, o.y+o.h);
+          ctx.closePath(); ctx.fill();
+        }
+      }
+    }
+
+    function drawParticles(){
+      for (const p of particles){
+        ctx.globalAlpha = Math.max(0, p.life/36);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x, p.y, 3, 3);
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    function loop(){
+      update();
+      // render
+      ctx.clearRect(0,0,W,H);
+      drawBackground();
+      drawObstacles();
+      drawPlayer();
+      drawParticles();
+      requestAnimationFrame(loop);
+    }
+    loop();
+
+    // Initial UI text
+    startBtn.textContent = t("start");
+    document.querySelector(".title h1").textContent = t("title");
+
+  </script>
+</body>
+</html>
